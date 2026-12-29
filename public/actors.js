@@ -43,9 +43,10 @@ export function person(hunter){
  };
  return root;
 }
-let ac,buf;
+let ac,buf,gunshot;
+export function shot(vol,pan){if(!ac||!gunshot||vol<.02)return;const s=ac.createBufferSource(),g=ac.createGain(),p=ac.createStereoPanner();s.buffer=gunshot;g.gain.value=vol;p.pan.value=pan;s.connect(g).connect(p).connect(ac.destination);s.start();}
 export function audio(){
- if(ac)return;ac=new AudioContext();buf=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate);
+ if(ac)return;ac=new AudioContext();fetch('/assets/shot.mp3').then(r=>r.arrayBuffer()).then(b=>ac.decodeAudioData(b)).then(b=>gunshot=b).catch(()=>{});buf=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate);
  const d=buf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
  const wind=noiseAt(300,'lowpass',.05,0),lfo=ac.createOscillator(),depth=ac.createGain();wind.src.loop=true;lfo.frequency.value=.09;depth.gain.value=180;lfo.connect(depth).connect(wind.f.frequency);lfo.start();wind.src.start();
 }

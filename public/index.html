@@ -20,8 +20,8 @@ input,select,button{font:inherit;padding:9px 16px;background:#17191d;color:#eee;
 <div id="menu"><h1>PROP NIGHT</h1><div id="home">
 <input id="name" placeholder="Your name" maxlength="14"> <input id="code" placeholder="Room code" maxlength="5"><br><br>
 <button data-mode="create">Create room</button> <button data-mode="join">Join</button> <button data-mode="public">Quick match</button></div>
-<div id="lobby" hidden></div><div id="hostbar" hidden><select id="hunters"><option value="1">1 hunter</option><option value="2">2 hunters</option></select> <select id="weapon"><option value="mace">Mace (close range)</option><option value="pistol">Pistol (long range)</option></select> <button id="go">Start match</button></div>
+<div id="lobby" hidden></div><div id="hostbar" hidden><select id="hunters"><option value="1">1 hunter</option><option value="2">2 hunters</option></select> <select id="weapon"><option value="claws">Claws (close range)</option><option value="pistol">Pistol (long range)</option></select> <button id="go">Start match</button></div>
 <label>Graphics <select id="gfx"><option value="0">Low</option><option value="1" selected>Medium</option><option value="2">High</option></select></label>
 <small>Car model credit: see CREDITS.txt</small>
-<button id="resume" hidden>Resume</button><small>WASD move · Shift run · C/Ctrl crouch · E transform · F/click catch · G light · V view · Esc menu</small></div>
+<button id="resume" hidden>Resume</button><small>WASD move · Shift run · C/Ctrl crouch · E transform · F/click catch (survivors: hold F to repair) · G light · V view · Esc menu</small></div>
 <script type="importmap">{"imports":{"three":"/three.js","three/addons/":"/addons/"}}</script><script src="/socket.io/socket.io.js"></script><script type="module" src="/game.js"></script>

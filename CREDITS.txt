@@ -1,4 +1,4 @@
 Models
-- Ford Mustang RTR and mace: Sketchfab, see assets/car/license.txt and assets/mace/license.txt
+- Ford Mustang RTR: Sketchfab, see assets/car/license.txt
 - Characters and animations: Adobe Mixamo
 - Pistol and props: Poly Haven (CC0)

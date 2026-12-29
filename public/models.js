@@ -34,24 +34,26 @@ function body(model){
  return bodies[model]??=file(model).then(base=>{base.scale.multiplyScalar(1.75/new T.Box3().setFromObject(base).getSize(V()).y);shadows(base);return base;});
 }
 export function character(root,hunter,weapon){
- const gun=hunter&&weapon==='pistol',names=gun?['pIdle','pWalk','pRun','Jump','Crouched_Walking']:['Walking','Walking','Running','Jump','Crouched_Walking'];
- Promise.all([body(hunter?'Walking':'Female'),Promise.all(names.map(file)),hunter?load(weapon).catch(()=>null):null]).then(([base,src,arm])=>{
+ const gun=hunter&&weapon==='pistol',names=[...(gun?['pIdle','pWalk','pRun']:['Walking','Walking','Running']),'Jump','Crouched_Walking','Crouch_To_Stand','Crouched_To_Sprinting','Crouch_To_Stand'];
+ Promise.all([body(hunter?'Walking':'Survivor'),Promise.all(names.map(file)),gun?load('pistol').catch(()=>null):null]).then(([base,src,arm])=>{
   const model=clone(base),holder=new T.Group();holder.add(model);holder.rotation.y=Math.PI;
   const keep=root.children.filter(c=>c.isPoints||c.isLight);root.clear();root.add(holder,...keep);
-  const mixer=new T.AnimationMixer(model),acts=src.map((s,i)=>{const a=mixer.clipAction(i===1&&!gun?retarget(s,base).clone():retarget(s,base));a.play();a.setEffectiveWeight(i?0:1);return a;});
+  const mixer=new T.AnimationMixer(model),acts=src.map((s,i)=>{const c=retarget(s,base),a=mixer.clipAction(c);if(i>4){a.setLoop(T.LoopOnce);a.clampWhenFinished=true;}a.play();a.setEffectiveWeight(i?0:1);return a;});
   mixer.update(.01);
   if(hunter){
    model.traverse(m=>{if(!m.isMesh)return;const ghost=x=>{const g=x.clone();g.color.set(0x8fc4b8);g.emissive?.set(0x12382f);return g;};m.material=Array.isArray(m.material)?m.material.map(ghost):ghost(m.material);});
    holder.scale.setScalar(1.15);
    let hand;model.traverse(b=>{if(!hand&&/RightHand$/.test(b.name))hand=b;});
-   if(arm&&hand){const w=fit(arm,gun?.3:1,gun?new T.Vector3(0,0,-1):new T.Vector3(0,.8,-.6).normalize());
-    root.updateMatrixWorld(true);w.position.copy(root.worldToLocal(hand.getWorldPosition(V())));if(!gun)w.position.add(new T.Vector3(0,.28,-.2));root.add(w);root.updateMatrixWorld(true);hand.attach(w);}
+   if(arm&&hand){const w=fit(arm,.3,new T.Vector3(0,0,-1));root.updateMatrixWorld(true);w.position.copy(root.worldToLocal(hand.getWorldPosition(V())));root.add(w);root.updateMatrixWorld(true);hand.attach(w);}
   }
-  const weight=[1,0,0,0,0];
+  const weight=acts.map((a,i)=>i?0:1);let was=false,inAir=false,one=0,left=0;
   root.userData.animate=(speed,crouch,air,dt,t)=>{
-   const state=crouch?4:air?3:speed>4.2?2:speed>.2?1:0;
-   acts.forEach((a,i)=>{weight[i]+=((i===state?1:0)-weight[i])*Math.min(1,dt*9);a.setEffectiveWeight(weight[i]);});
-   if(!gun){acts[0].timeScale=0;}
+   crouch=!!crouch;
+   if(crouch!==was){was=crouch;one=crouch?7:speed>4?6:5;left=.6;const a=acts[one],len=a.getClip().duration;a.reset();a.timeScale=len/.6*(crouch?-1:1);if(crouch)a.time=len;}
+   if(air&&!inAir)acts[3].reset();inAir=air;
+   left-=dt;const state=air?3:left>0?one:crouch?4:speed>4?2:speed>.2?1:0;
+   acts.forEach((a,i)=>{weight[i]+=((i===state?1:0)-weight[i])*Math.min(1,dt*10);a.setEffectiveWeight(weight[i]);});
+   if(!gun)acts[0].timeScale=0;
    acts[1].timeScale=speed/1.7;acts[2].timeScale=speed/4.8;acts[4].timeScale=speed/1.6;mixer.update(dt);
    holder.position.y=hunter?.05+Math.sin(t*2)*.04:0;for(const p of keep)if(p.isPoints)p.rotation.y=t*.5;
   };

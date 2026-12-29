@@ -2,6 +2,8 @@ import * as T from '/three.js';
 import {swap,character} from '/models.js';
 import {PROPS,TYPES,blocked,ground,surface} from '/map.js';
 import {world,cut} from '/world.js';
+import {GENS} from '/map.js';
+import {shot} from '/actors.js';
 import {person,audio,beep,footstep} from '/actors.js';
 const $=id=>document.getElementById(id),sock=io();
 const R=new T.WebGLRenderer({antialias:true});document.body.prepend(R.domElement);
@@ -46,7 +48,7 @@ const env=world(scene),lamps=env.lights;
 for(const [t,x,z,a] of PROPS){const o=make(t);o.position.set(x,ground(x,z),z);o.rotation.y=a;scene.add(o);}
 const torch=new T.SpotLight(0xfff0d0,0,30,.52,.65,1);torch.shadow.mapSize.set(512,512);scene.add(torch,torch.target);
 if(matchMedia('(pointer:coarse)').matches)$('gfx').value=0;
-function quality(){const q=+$('gfx').value;R.setPixelRatio([.6,1,Math.min(devicePixelRatio,1.5)][q]);R.shadowMap.enabled=q===2;env.quality(q);torch.castShadow=q===2;
+function quality(){const q=+$('gfx').value;R.setPixelRatio([.7,Math.min(devicePixelRatio,1.25),Math.min(devicePixelRatio,1.75)][q]);R.shadowMap.enabled=q===2;env.quality(q);torch.castShadow=q===2;
  scene.traverse(o=>{if(o.material)o.material.needsUpdate=true;});R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();}
 $('gfx').onchange=quality;onresize=quality;quality();
 // state and network
@@ -69,7 +71,7 @@ sock.on('state',s=>{
  if($('lobby').innerText!==text)$('lobby').innerText=text;
  $('resume').hidden=lob;
  $('pad').style.display=lob?'none':'grid';
- document.querySelector('[data-k=KeyF]').textContent=(s.weapon==='pistol'?'Shoot':'Stab')+' (F)';
+ document.querySelector('[data-k=KeyF]').textContent=me.role==='survivor'?'Repair (hold F)':(s.weapon==='pistol'?'Shoot (F)':'Strike (F)');
  if(prev!==s.phase){if(lob||s.phase==='results'){$('menu').style.display='flex';document.exitPointerLock();}else if(s.phase==='hide'){light=false;play();}beep(220,.6,.15,'triangle');}
  for(const p of s.players){
   const kind=p.prop||(p.role==='hunter'?'hunter'+s.weapon:'survivor');let b=bodies.get(p.id);
@@ -83,7 +85,7 @@ const hand=swap(new T.Group(),'vintage_flashlight'),view=new T.Group();view.add(
 const near=p=>{const dx=p.x-x,dz=p.z-z,d=Math.hypot(dx,dz);return [Math.max(0,1-d/30),(dx*Math.cos(yaw)-dz*Math.sin(yaw))/(d+1)];};
 function scream(vol,pan){for(const [f,l] of [[620,.9],[910,.6],[1340,.4]])beep(f+Math.random()*120,l,vol*.12,'sawtooth',pan);footstep('grass',vol,pan,false);}
 sock.on('taunt',id=>{const p=state?.players.find(q=>q.id===id);if(!p)return;const [v,pan]=near(p);[700,950,700].forEach((f,i)=>setTimeout(()=>beep(f,.18,v*.3,'square',pan),i*170));});
-sock.on('attack',id=>{const p=state?.players.find(q=>q.id===id);if(!p)return;const [v,pan]=near(p);if(state.weapon==='pistol'){footstep('stone',v*2,pan,false);beep(120,.25,v*.4,'sawtooth',pan);}else beep(200,.15,v*.3,'triangle',pan);});
+sock.on('attack',id=>{const p=state?.players.find(q=>q.id===id);if(!p)return;const [v,pan]=near(p);if(state.weapon==='pistol')shot(id===my?.9:v,id===my?0:pan);else beep(200,.15,v*.3,'triangle',pan);});
 function action(k){
  if(k==='Menu'){$('menu').style.display='flex';document.exitPointerLock?.();}
  if(k==='KeyT')sock.emit('taunt');
@@ -111,19 +113,20 @@ $('stick').onpointerdown=e=>{moveId=e.pointerId;joy(e);};
 R.domElement.onpointerdown=e=>{if(e.pointerType==='touch'){lookId=e.pointerId;lx=e.clientX;ly=e.clientY;}};
 addEventListener('pointermove',e=>{if(e.pointerId===moveId)joy(e);if(e.pointerId===lookId){look((e.clientX-lx)*2,(e.clientY-ly)*2);lx=e.clientX;ly=e.clientY;}});
 for(const ev of ['pointerup','pointercancel'])addEventListener(ev,e=>{if(e.pointerId===moveId){moveId=null;stick={x:0,y:0};}if(e.pointerId===lookId)lookId=null;});
-let then=0,sent=0,step=0;
+let then=0,sent=0,step=0,vx=0,vz=0;
 R.setAnimationLoop(now=>{
  const dt=Math.min(.05,(now-then)/1000);then=now;
- lamps.forEach((l,i)=>l.intensity=l.userData.power*(i%3===1&&Math.sin(now/70+i)*Math.sin(now/310)>.5?.15:1));
+ env.tick(now/1000,state?.gens);lamps.forEach((l,i)=>l.intensity=l.userData.power*(l.userData.street&&Math.sin(now/47+i*9)*Math.sin(now/230+i*4)*Math.sin(now/900+i)>.25?.08:1));
  if(me&&state.phase!=='lobby'){
   const frozen=state.phase==='results'||(state.phase==='hide'&&me.role==='hunter'),spec=!me.alive;
   let f=(keys.KeyW?1:0)-(keys.KeyS?1:0)-stick.y,s=(keys.KeyD?1:0)-(keys.KeyA?1:0)+stick.x;
-  const l=Math.max(1,Math.hypot(f,s)),crouch=keys.KeyC||keys.ControlLeft,sp=crouch?1.8:keys.ShiftLeft?(me.role==='hunter'?5.8:5.3):3.4;
-  const mx=(-Math.sin(yaw)*f+Math.cos(yaw)*s)/l*sp*dt,mz=(-Math.cos(yaw)*f-Math.sin(yaw)*s)/l*sp*dt,r=me.prop?TYPES[me.prop][0]:.3;
+  const l=Math.max(1,Math.hypot(f,s)),crouch=keys.KeyC||keys.ControlLeft,sp=crouch?1.6:keys.ShiftLeft||Math.hypot(stick.x,stick.y)>.97?(me.role==='hunter'?5.8:5.3):2.9;
+  let mx=(-Math.sin(yaw)*f+Math.cos(yaw)*s)/l*sp*dt,mz=(-Math.cos(yaw)*f-Math.sin(yaw)*s)/l*sp*dt,r=me.prop?TYPES[me.prop][0]:.3;
+  const ease=Math.min(1,dt*12);vx+=(mx/dt-vx)*ease||0;vz+=(mz/dt-vz)*ease||0;mx=vx*dt;mz=vz*dt;
   const stuck=spec||blocked(x,z,r*.9);
   if(!frozen){if(stuck||!blocked(x+mx,z,r))x+=mx;if(stuck||!blocked(x,z+mz,r))z+=mz;}
   vy-=12*dt;y=Math.max(0,y+vy*dt);if(!y)vy=0;
-  if(now-sent>66){sent=now;sock.emit('move',{x,z,y,yaw,light,crouch:!!crouch});}
+  if(now-sent>66){sent=now;sock.emit('move',{x,z,y,yaw,light,crouch:!!crouch,repair:!!keys.KeyF&&me.role==='survivor'});}
   const h=(me.prop?TYPES[me.prop][1]:crouch?1:1.6)+y+ground(x,z),head=new T.Vector3(x,h,z),dir=new T.Vector3(0,0,-1).applyEuler(new T.Euler(pitch,yaw,0,'YXZ'));
   cam.position.copy(head);
   if(third||me.prop){for(let d=.2;d<=3;d+=.2){const c=head.clone().addScaledVector(dir,-d);if(blocked(c.x,c.z,.15)||c.y>ground(c.x,c.z)+(surface(c.x,c.z)==='wood'?3.1:4)||c.y<ground(c.x,c.z)+.2)break;cam.position.copy(c);}}
@@ -132,7 +135,8 @@ R.setAnimationLoop(now=>{
   const left=state.players.filter(p=>p.role==='survivor'&&p.alive).length;
   const hud=`${me.role==='hunter'?'HUNTER':'SURVIVOR'}${spec?' (spectating)':''} · ${state.phase==='hide'?(frozen?'Wait, survivors are hiding':'HIDE'):state.phase} ${Math.floor(state.end/60)}:${String(state.end%60).padStart(2,'0')} · Survivors: ${left} ${msg}`;
   if($('hud').textContent!==hud)$('hud').textContent=hud;
-  const tip=spec?'You are caught. Watch until the match ends.':me.role==='hunter'?(state.phase==='hide'?'Wait while survivors hide.':(state.weapon==='pistol'?'Aim the + at a suspicious object and press Shoot.':'Get within 2 metres and press Stab.')):me.prop?`Disguised: ${me.left}s left. Then pick a different object.`:'Face an object and press Prop to hide. Taunt is optional.';
+  const g=GENS.findIndex(([a,b])=>Math.hypot(a-x,b-z)<2),done=state.gens.filter(v=>v>=60).length;
+  const tip=`Generators ${done}/5. `+(!spec&&me.role==='survivor'&&g>=0&&!me.prop?(state.gens[g]>=60?'This one is fixed.':`Hold Repair: ${Math.floor(state.gens[g]/.6)}%`):spec?'You are caught. Watch until the match ends.':me.role==='hunter'?(state.phase==='hide'?'Wait while survivors hide.':(state.weapon==='pistol'?'Aim the + at a suspicious object and press Shoot.':'Get within 2 metres and press Strike.')):me.prop?`Disguised: ${me.left}s left. Then pick a different object.`:'Fix all 5 generators to win. Face an object and press Prop to hide.');
   if($('tip').textContent!==tip)$('tip').textContent=tip;
   R.domElement.style.filter=frozen&&state.phase==='hide'?'brightness(0)':'';
  }else{cam.position.set(-20,1.7,0);cam.rotation.set(0,-Math.PI/2,0);}

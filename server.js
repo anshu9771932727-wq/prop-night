@@ -1,11 +1,11 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import {Server} from 'socket.io';
-import {TYPES,PROPS,blocked} from './public/map.js';
+import {TYPES,PROPS,GENS,blocked} from './public/map.js';
 const FILES={'/':['public/index.html','text/html'],'/game.js':['public/game.js','text/javascript'],
  '/map.js':['public/map.js','text/javascript'],'/models.js':['public/models.js','text/javascript'],'/world.js':['public/world.js','text/javascript'],'/actors.js':['public/actors.js','text/javascript'],'/three.js':['node_modules/three/build/three.module.js','text/javascript']};
 const DIRS={'/assets/':'public/assets/','/addons/':'node_modules/three/examples/jsm/'};
-const MIME={js:'text/javascript',gltf:'model/gltf+json',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png'};
+const MIME={js:'text/javascript',gltf:'model/gltf+json',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',mp3:'audio/mpeg'};
 function find(url){
  const u=url.split('?')[0];if(FILES[u])return FILES[u];
  const d=Object.keys(DIRS).find(k=>u.startsWith(k));if(!d||u.includes('..'))return;
@@ -16,7 +16,7 @@ const web=http.createServer((q,r)=>{const f=find(q.url);if(!f){r.writeHead(404);
  r.writeHead(200,{'Content-Type':f[1]+';charset=utf-8'});fs.createReadStream(new URL(f[0],import.meta.url)).pipe(r);});
 const io=new Server(web,{maxHttpBufferSize:2000});
 const rooms=new Map(), HIDE=20, MATCH=480;
-const view=r=>({code:r.code,phase:r.phase,host:r.host,hunters:r.hunters,weapon:r.weapon,end:Math.max(0,Math.ceil((r.until-Date.now())/1000)),winner:r.winner,
+const view=r=>({code:r.code,phase:r.phase,host:r.host,hunters:r.hunters,weapon:r.weapon,gens:r.gens,end:Math.max(0,Math.ceil((r.until-Date.now())/1000)),winner:r.winner,
  players:[...r.players.values()].map(({id,name,role,alive,x,z,y,yaw,prop,light,crouch,until})=>({id,name,role,alive,x,z,y,yaw,prop,light,crouch,left:prop?Math.ceil((until-Date.now())/1000):0}))});
 const send=r=>io.to(r.code).emit('state',view(r));
 function phase(r,p,sec){r.phase=p;r.until=Date.now()+sec*1000;send(r);}
@@ -24,9 +24,9 @@ function start(r){
  const l=[...r.players.values()];if(l.length<2)return;
  for(let i=l.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[l[i],l[j]]=[l[j],l[i]];}
  const n=Math.min(r.hunters,l.length-1);
- l.forEach((p,i)=>{Object.assign(p,{role:i<n?'hunter':'survivor',alive:true,prop:null,banned:null,crouch:false,light:false,y:0,yaw:0,x:i<n?-36+i*1.5:-12+i*2,z:0,t:Date.now(),budget:1});
+ l.forEach((p,i)=>{Object.assign(p,{role:i<n?'hunter':'survivor',alive:true,prop:null,banned:null,crouch:false,light:false,y:0,yaw:0,x:i<n?-30+i*1.5:-12+i*2,z:0,t:Date.now(),budget:1});
   io.to(p.id).emit('pos',{x:p.x,z:p.z});});
- r.winner=null;phase(r,'hide',HIDE);
+ r.winner=null;r.gens=[0,0,0,0,0];phase(r,'hide',HIDE);
 }
 function check(r){
  if(r.phase!=='hide'&&r.phase!=='hunt')return;
@@ -34,7 +34,13 @@ function check(r){
  if(!l.some(p=>p.role==='survivor'&&p.alive)){r.winner='Hunters';phase(r,'results',10);}
  else if(!l.some(p=>p.role==='hunter')){r.winner='Survivors';phase(r,'results',10);}
 }
-setInterval(()=>{for(const r of rooms.values()){
+let last=Date.now();
+function repair(r,dt){
+ if(r.phase!=='hide'&&r.phase!=='hunt')return;
+ GENS.forEach(([x,z],i)=>{if(r.gens[i]<60&&[...r.players.values()].some(p=>p.repair&&p.alive&&p.role==='survivor'&&!p.prop&&Math.hypot(p.x-x,p.z-z)<2))r.gens[i]=Math.min(60,r.gens[i]+dt);});
+ if(r.gens.every(g=>g>=60)){r.winner='Survivors';phase(r,'results',10);}
+}
+setInterval(()=>{const dt=Math.min(1,(Date.now()-last)/1000);last=Date.now();for(const r of rooms.values()){repair(r,dt);
  if(r.phase!=='lobby'&&Date.now()>=r.until){
   if(r.phase==='hide')phase(r,'hunt',MATCH);
   else if(r.phase==='hunt'){r.winner='Survivors';phase(r,'results',10);}
@@ -52,7 +58,7 @@ io.on('connection',s=>{
   if(m?.mode==='join')r=rooms.get(String(m.code).toUpperCase());
   else if(m?.mode==='public')r=[...rooms.values()].find(r=>r.public&&r.phase==='lobby'&&r.players.size<12);
   if(!r&&m?.mode!=='join'){const code=Math.random().toString(36).slice(2,7).toUpperCase();
-   r={code,public:m?.mode==='public',players:new Map(),phase:'lobby',host:s.id,hunters:1,weapon:'mace',until:0};rooms.set(code,r);}
+   r={code,public:m?.mode==='public',players:new Map(),phase:'lobby',host:s.id,hunters:1,weapon:'claws',gens:[0,0,0,0,0],until:0};rooms.set(code,r);}
   if(!r)return reply({error:'Room not found'});
   if(r.players.size>=12)return reply({error:'Room is full'});
   if(r.phase!=='lobby')return reply({error:'Match in progress, try again shortly'});
@@ -60,7 +66,7 @@ io.on('connection',s=>{
   r.players.set(s.id,me);s.join(r.code);reply({id:s.id});send(r);
  });
  s.on('hunters',n=>{if(room?.host===s.id&&room.phase==='lobby'&&(n===1||n===2))room.hunters=n;});
- s.on('weapon',w=>{if(room?.host===s.id&&room.phase==='lobby'&&(w==='mace'||w==='pistol'))room.weapon=w;});
+ s.on('weapon',w=>{if(room?.host===s.id&&room.phase==='lobby'&&(w==='claws'||w==='pistol'))room.weapon=w;});
  s.on('taunt',()=>{if(me?.alive&&me.role==='survivor'&&['hide','hunt'].includes(room.phase)&&!limit('taunt',4000))io.to(room.code).emit('taunt',me.id);});
  s.on('start',()=>{if(room?.host===s.id&&room.phase==='lobby')start(room);});
  s.on('move',m=>{
@@ -73,7 +79,7 @@ io.on('connection',s=>{
   let ok=d<=me.budget;const stuck=blocked(me.x,me.z,r*.9);
   for(let i=1;ok&&i<=8;i++)ok=stuck||!blocked(me.x+(m.x-me.x)*i/8,me.z+(m.z-me.z)*i/8,r*.9);
   if(ok){me.budget-=d;me.x=m.x;me.z=m.z;}else s.emit('pos',{x:me.x,z:me.z});
-  me.y=Math.max(0,Math.min(1.2,m.y));me.yaw=m.yaw;me.light=!!m.light;me.crouch=!!m.crouch;
+  me.y=Math.max(0,Math.min(1.2,m.y));me.yaw=m.yaw;me.light=!!m.light;me.crouch=!!m.crouch;me.repair=!!m.repair;
  });
  s.on('transform',type=>{
   if(!me||me.role!=='survivor'||!me.alive||!['hide','hunt'].includes(room.phase)||limit('tf',3000))return;
