@@ -29,7 +29,7 @@ export function person(hunter){
   for(let i=0;i<11;i++){const a=i/11*6.3,o=part(hips,new T.ConeGeometry(.08,.5+Math.random()*.4,4,1,true),rag,Math.cos(a)*.17,-.3,Math.sin(a)*.13);o.rotation.x=Math.PI;}
   const pts=new Float32Array(240).map((v,i)=>i%3===1?Math.random()*2:(Math.random()-.5)*1.1),g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(pts,3));
   mist=new T.Points(g,new T.PointsMaterial({color:0x6fffd0,size:.04,transparent:true,opacity:.6,depthWrite:false}));root.add(mist);
-  const glow=new T.PointLight(0x4affc0,2.5,5);glow.position.y=1.4;root.add(glow);body.scale.setScalar(1.18);
+  body.scale.setScalar(1.18);
  }
  let phase=0,amp=0;
  root.userData.animate=(speed,crouch,air,dt,t)=>{
