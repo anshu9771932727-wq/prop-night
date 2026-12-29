@@ -1,0 +1,97 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import {Server} from 'socket.io';
+import {TYPES,PROPS,blocked} from './public/map.js';
+const FILES={'/':['public/index.html','text/html'],'/game.js':['public/game.js','text/javascript'],
+ '/map.js':['public/map.js','text/javascript'],'/models.js':['public/models.js','text/javascript'],'/world.js':['public/world.js','text/javascript'],'/actors.js':['public/actors.js','text/javascript'],'/three.js':['node_modules/three/build/three.module.js','text/javascript']};
+const DIRS={'/assets/':'public/assets/','/addons/':'node_modules/three/examples/jsm/'};
+const MIME={js:'text/javascript',gltf:'model/gltf+json',jpg:'image/jpeg'};
+function find(url){
+ const u=url.split('?')[0];if(FILES[u])return FILES[u];
+ const d=Object.keys(DIRS).find(k=>u.startsWith(k));if(!d||u.includes('..'))return;
+ const file=DIRS[d]+u.slice(d.length);
+ if(fs.statSync(new URL(file,import.meta.url),{throwIfNoEntry:false})?.isFile())return [file,MIME[file.split('.').pop()]||'application/octet-stream'];
+}
+const web=http.createServer((q,r)=>{const f=find(q.url);if(!f){r.writeHead(404);return r.end();}
+ r.writeHead(200,{'Content-Type':f[1]+';charset=utf-8'});fs.createReadStream(new URL(f[0],import.meta.url)).pipe(r);});
+const io=new Server(web,{maxHttpBufferSize:2000});
+const rooms=new Map(), HIDE=20, MATCH=480;
+const view=r=>({code:r.code,phase:r.phase,host:r.host,hunters:r.hunters,end:Math.max(0,Math.ceil((r.until-Date.now())/1000)),winner:r.winner,
+ players:[...r.players.values()].map(({id,name,role,alive,x,z,y,yaw,prop,light})=>({id,name,role,alive,x,z,y,yaw,prop,light}))});
+const send=r=>io.to(r.code).emit('state',view(r));
+function phase(r,p,sec){r.phase=p;r.until=Date.now()+sec*1000;send(r);}
+function start(r){
+ const l=[...r.players.values()];if(l.length<2)return;
+ for(let i=l.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[l[i],l[j]]=[l[j],l[i]];}
+ const n=Math.min(r.hunters,l.length-1);
+ l.forEach((p,i)=>{Object.assign(p,{role:i<n?'hunter':'survivor',alive:true,prop:null,light:false,y:0,yaw:0,x:i<n?-36+i*1.5:-12+i*2,z:0,t:Date.now(),budget:1});
+  io.to(p.id).emit('pos',{x:p.x,z:p.z});});
+ r.winner=null;phase(r,'hide',HIDE);
+}
+function check(r){
+ if(r.phase!=='hide'&&r.phase!=='hunt')return;
+ const l=[...r.players.values()];
+ if(!l.some(p=>p.role==='survivor'&&p.alive)){r.winner='Hunters';phase(r,'results',10);}
+ else if(!l.some(p=>p.role==='hunter')){r.winner='Survivors';phase(r,'results',10);}
+}
+setInterval(()=>{for(const r of rooms.values()){
+ if(r.phase!=='lobby'&&Date.now()>=r.until){
+  if(r.phase==='hide')phase(r,'hunt',MATCH);
+  else if(r.phase==='hunt'){r.winner='Survivors';phase(r,'results',10);}
+  else {r.players.forEach(p=>Object.assign(p,{role:null,alive:true,prop:null}));phase(r,'lobby',0);}
+ } else send(r);
+}},100);
+const num=v=>Number.isFinite(v);
+io.on('connection',s=>{
+ let room,me,last={};
+ const limit=(k,ms)=>{const n=Date.now();if(n-(last[k]||0)<ms)return true;last[k]=n;return false;};
+ s.on('join',(m,reply)=>{
+  if(room||typeof reply!=='function'||limit('join',500))return;
+  const name=String(m?.name||'Player').replace(/[<>&]/g,'').slice(0,14);
+  let r;
+  if(m?.mode==='join')r=rooms.get(String(m.code).toUpperCase());
+  else if(m?.mode==='public')r=[...rooms.values()].find(r=>r.public&&r.phase==='lobby'&&r.players.size<12);
+  if(!r&&m?.mode!=='join'){const code=Math.random().toString(36).slice(2,7).toUpperCase();
+   r={code,public:m?.mode==='public',players:new Map(),phase:'lobby',host:s.id,hunters:1,until:0};rooms.set(code,r);}
+  if(!r)return reply({error:'Room not found'});
+  if(r.players.size>=12)return reply({error:'Room is full'});
+  if(r.phase!=='lobby')return reply({error:'Match in progress, try again shortly'});
+  room=r;me={id:s.id,name,role:null,alive:true,x:0,z:0,y:0,yaw:0,prop:null,light:false};
+  r.players.set(s.id,me);s.join(r.code);reply({id:s.id});send(r);
+ });
+ s.on('hunters',n=>{if(room?.host===s.id&&room.phase==='lobby'&&(n===1||n===2))room.hunters=n;});
+ s.on('start',()=>{if(room?.host===s.id&&room.phase==='lobby')start(room);});
+ s.on('move',m=>{
+  if(!me||!m||![m.x,m.z,m.y,m.yaw].every(num))return;
+  if(!me.alive||room.phase==='lobby'||room.phase==='results')return;
+  if(room.phase==='hide'&&me.role==='hunter')return;
+  const now=Date.now(),max=me.role==='hunter'?6:5.5;
+  me.budget=Math.min(2,me.budget+(now-me.t)/1000*max*1.2);me.t=now;
+  const d=Math.hypot(m.x-me.x,m.z-me.z),r=me.prop?TYPES[me.prop][0]:.3;
+  let ok=d<=me.budget;
+  for(let i=1;ok&&i<=8;i++)ok=!blocked(me.x+(m.x-me.x)*i/8,me.z+(m.z-me.z)*i/8,r*.9);
+  if(ok){me.budget-=d;me.x=m.x;me.z=m.z;}else s.emit('pos',{x:me.x,z:me.z});
+  me.y=Math.max(0,Math.min(1.2,m.y));me.yaw=m.yaw;me.light=!!m.light;
+ });
+ s.on('transform',type=>{
+  if(!me||me.role!=='survivor'||!me.alive||!['hide','hunt'].includes(room.phase)||limit('tf',3000))return;
+  if(type===null){me.prop=null;return;}
+  if(!Object.hasOwn(TYPES,type))return;
+  if(PROPS.some(([t,x,z])=>t===type&&Math.hypot(x-me.x,z-me.z)<3)&&!blocked(me.x,me.z,TYPES[type][0]))me.prop=type;
+ });
+ s.on('catch',()=>{
+  if(!me||me.role!=='hunter'||room.phase!=='hunt'||limit('catch',1200))return;
+  const fx=-Math.sin(me.yaw),fz=-Math.cos(me.yaw);
+  for(const p of room.players.values()){
+   if(p.role!=='survivor'||!p.alive)continue;
+   const dx=p.x-me.x,dz=p.z-me.z,d=Math.hypot(dx,dz);
+   if(d>2.5||(d>.6&&(dx*fx+dz*fz)/d<.75))continue;
+   if([1,2,3,4,5,6,7].some(i=>blocked(me.x+dx*i/8,me.z+dz*i/8,0)))continue;
+   p.alive=false;p.prop=null;io.to(room.code).emit('caught',p.name);check(room);break;
+  }
+ });
+ s.on('disconnect',()=>{if(!room)return;room.players.delete(s.id);
+  if(!room.players.size)return rooms.delete(room.code);
+  if(room.host===s.id)room.host=room.players.keys().next().value;check(room);send(room);});
+});
+web.listen(process.env.PORT||3000,()=>console.log('Prop Night: http://localhost:'+(process.env.PORT||3000)));
