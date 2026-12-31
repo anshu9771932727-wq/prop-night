@@ -1,2 +1,18 @@
-{"name":"prop-night","version":"0.1.0","type":"module","scripts":{"start":"node server.js"},
-"dependencies":{"socket.io":"4.7.5","three":"0.160.0","three-mesh-bvh":"0.7.6"}}
+{
+  "name": "anshu-prop-hunt-3d",
+  "version": "1.0.0",
+  "description": "Anshu's Game - 3D Multiplayer Backrooms Prop Hunt (Three.js + Socket.IO for Render)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "compression": "^1.7.4",
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5"
+  }
+}

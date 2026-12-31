@@ -1,5 +1,0 @@
-Models
-- Ford Mustang RTR: Sketchfab, see assets/car/license.txt
-- Characters and animations: Adobe Mixamo
-- Pistol and props: Poly Haven (CC0)
-- Hide and Seek map: "Squid Game: Hide And Seek" by DodoBabypop, CC BY-SA 4.0, textures resized (see public/assets/hidemap/license.txt)
