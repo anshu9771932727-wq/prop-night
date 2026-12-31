@@ -30,12 +30,46 @@ const ASSETS_DIR = path.join(PUBLIC_DIR, 'assets');
 });
 
 // ------------------------------------------------------------------
-// Auto-Extract Uploaded .zip Assets on Startup (Map + 5 Prop Packs)
-// Supports placing zips in ./public/assets/ OR in repo root ./
+// Recursive Repository Scanner & Git LFS Detector
+// Finds assets regardless of subfolder nesting (Windows zip folders,
+// repo root, /assets, or /public/assets)
 // ------------------------------------------------------------------
+const IGNORE_DIRS = new Set(['node_modules', '.git', '.github', '.render']);
+
+function isGitLfsPointer(filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size === 0 || stat.size > 512) return false;
+    const head = fs.readFileSync(filePath, 'utf8');
+    return head.startsWith('version https://git-lfs.github.com/spec/');
+  } catch {
+    return false;
+  }
+}
+
+function walkAllFiles(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const ent of entries) {
+    if (IGNORE_DIRS.has(ent.name)) continue;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      walkAllFiles(full, out);
+    } else if (ent.isFile()) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
 const ZIP_MAPPINGS = [
   { zip: 'backrooms_vr.zip', target: path.join(ASSETS_DIR, 'map'), marker: 'scene.gltf' },
-  { zip: 'Barrel_02_2k.gltf.zip', target: path.join(ASSETS_DIR, 'props', 'barrel_02'), marker: 'Barrel_02_2k.gltf' },
+  { zip: 'barrel_02_2k.gltf.zip', target: path.join(ASSETS_DIR, 'props', 'barrel_02'), marker: 'barrel_02_2k.gltf' },
   { zip: 'plastic_crate_02_2k.gltf.zip', target: path.join(ASSETS_DIR, 'props', 'plastic_crate'), marker: 'plastic_crate_02_2k.gltf' },
   { zip: 'wine_barrel_01_2k.gltf.zip', target: path.join(ASSETS_DIR, 'props', 'wine_barrel'), marker: 'wine_barrel_01_2k.gltf' },
   { zip: 'wine_bottles_01_2k.gltf.zip', target: path.join(ASSETS_DIR, 'props', 'wine_bottles'), marker: 'wine_bottles_01_2k.gltf' },
@@ -43,179 +77,181 @@ const ZIP_MAPPINGS = [
 ];
 
 function extractZipAssets() {
+  const initialFiles = walkAllFiles(__dirname);
+  const byLowerName = new Map();
+  for (const f of initialFiles) {
+    const low = path.basename(f).toLowerCase();
+    if (!byLowerName.has(low)) byLowerName.set(low, f);
+  }
+
   for (const item of ZIP_MAPPINGS) {
-    const markerPath = path.join(item.target, item.marker);
-    if (fs.existsSync(markerPath)) continue;
+    // Already extracted somewhere in the repo?
+    if (byLowerName.has(item.marker)) continue;
 
-    const candidates = [
-      path.join(ASSETS_DIR, item.zip),
-      path.join(ASSETS_DIR, 'props', item.zip),
-      path.join(ASSETS_DIR, 'map', item.zip),
-      path.join(__dirname, item.zip)
-    ];
+    const foundZip = byLowerName.get(item.zip);
+    if (!foundZip) continue;
 
-    const foundZip = candidates.find((p) => fs.existsSync(p));
-    if (foundZip) {
-      try {
-        console.log(`[Assets] Extracting ${path.basename(foundZip)} -> ${path.relative(__dirname, item.target)}`);
-        if (!fs.existsSync(item.target)) fs.mkdirSync(item.target, { recursive: true });
-        const zip = new AdmZip(foundZip);
-        zip.extractAllTo(item.target, true);
-      } catch (err) {
-        console.error(`[Assets] Failed extracting ${foundZip}:`, err.message);
-      }
+    if (isGitLfsPointer(foundZip)) {
+      console.warn(`[Assets] SKIP ${item.zip}: file is a Git LFS pointer, not real binary data!`);
+      continue;
+    }
+
+    try {
+      console.log(`[Assets] Extracting ${path.relative(__dirname, foundZip)} -> ${path.relative(__dirname, item.target)}`);
+      if (!fs.existsSync(item.target)) fs.mkdirSync(item.target, { recursive: true });
+      const zip = new AdmZip(foundZip);
+      zip.extractAllTo(item.target, true);
+    } catch (err) {
+      console.error(`[Assets] Failed extracting ${foundZip}:`, err.message);
     }
   }
 }
 
 extractZipAssets();
 
-// ------------------------------------------------------------------
-// Smart Asset Finder (works whether files are in subfolders or flat)
-// ------------------------------------------------------------------
-function findFileUrl(possibleRelPaths) {
-  for (const rel of possibleRelPaths) {
-    const publicPath = path.join(PUBLIC_DIR, rel);
-    if (fs.existsSync(publicPath)) {
-      return '/' + rel.split(path.sep).join('/').replace(/^\/+/, '');
-    }
-    const rootPath = path.join(__dirname, rel);
-    if (fs.existsSync(rootPath)) {
-      return '/root-assets/' + encodeURIComponent(rel);
-    }
+// Dynamic static mounts for any asset directory placed outside /public
+const mountedDirToPrefix = new Map();
+let mountCounter = 0;
+
+function filePathToUrl(absFilePath) {
+  const relToPublic = path.relative(PUBLIC_DIR, absFilePath);
+  if (!relToPublic.startsWith('..') && !path.isAbsolute(relToPublic)) {
+    return '/' + relToPublic.split(path.sep).map(encodeURIComponent).join('/');
   }
-  return null;
+  const parentDir = path.dirname(absFilePath);
+  let prefix = mountedDirToPrefix.get(parentDir);
+  if (!prefix) {
+    prefix = `/repo-assets/${mountCounter++}`;
+    mountedDirToPrefix.set(parentDir, prefix);
+    app.use(prefix, express.static(parentDir, { maxAge: '1d' }));
+  }
+  return `${prefix}/${encodeURIComponent(path.basename(absFilePath))}`;
 }
 
-function findTauntAudioUrl() {
-  const dirs = [
-    { dir: ASSETS_DIR, prefix: '/assets/' },
-    { dir: path.join(ASSETS_DIR, 'audio'), prefix: '/assets/audio/' },
-    { dir: path.join(ASSETS_DIR, 'sounds'), prefix: '/assets/sounds/' },
-    { dir: __dirname, prefix: '/root-assets/' }
-  ];
-  const exts = ['.mp3', '.wav', '.ogg', '.m4a', '.webm'];
-  for (const { dir, prefix } of dirs) {
-    if (!fs.existsSync(dir)) continue;
-    const files = fs.readdirSync(dir);
-    // Prefer files containing "taunt" or "sound", otherwise any audio file in assets
-    const exact = files.find((f) => exts.includes(path.extname(f).toLowerCase()) && /taunt|sound|laugh|voice|sfx/i.test(f));
-    if (exact) return prefix + encodeURIComponent(exact);
-    if (dir !== __dirname) {
-      const anyAudio = files.find((f) => exts.includes(path.extname(f).toLowerCase()));
-      if (anyAudio) return prefix + encodeURIComponent(anyAudio);
-    }
-  }
-  return null;
+function normalizeKey(str) {
+  return str.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
 function buildAssetManifest() {
+  const allFiles = walkAllFiles(__dirname);
+  const lfsPointers = [];
+  const missing = [];
+
+  // Index by exact lowercase basename and normalized basename
+  const exactMap = new Map();
+  const normMap = new Map();
+  for (const f of allFiles) {
+    const base = path.basename(f);
+    const low = base.toLowerCase();
+    const norm = normalizeKey(base);
+    // Prefer files inside public/assets if duplicates exist
+    const isPreferred = f.startsWith(ASSETS_DIR);
+    if (!exactMap.has(low) || isPreferred) exactMap.set(low, f);
+    if (!normMap.has(norm) || isPreferred) normMap.set(norm, f);
+  }
+
+  function resolveAsset(label, candidates) {
+    for (const c of candidates) {
+      const hit = exactMap.get(c.toLowerCase()) || normMap.get(normalizeKey(c));
+      if (hit) {
+        if (isGitLfsPointer(hit)) {
+          lfsPointers.push({ label, file: path.relative(__dirname, hit) });
+          return null;
+        }
+        return filePathToUrl(hit);
+      }
+    }
+    missing.push(label);
+    return null;
+  }
+
   const animList = {
-    idle: 'Standing Idle.fbx',
-    walk: 'Walking.fbx',
-    run: 'Running.fbx',
-    jump: 'Jump.fbx',
-    standToCrouch: 'Standing To Crouched.fbx',
-    crouchWalk: 'Crouch Walk.fbx',
-    crouchedWalking: 'Crouched Walking.fbx',
-    crouchToStand: 'Crouch To Stand.fbx',
-    crouchToSprint: 'Crouched To Sprinting.fbx',
-    knifeIdle: 'Knife Idle.fbx',
-    stab: 'Stabbing.fbx',
-    die: 'Dying.fbx'
+    idle: ['Standing Idle.fbx'],
+    walk: ['Walking.fbx'],
+    run: ['Running.fbx'],
+    jump: ['Jump.fbx'],
+    standToCrouch: ['Standing To Crouched.fbx'],
+    crouchWalk: ['Crouch Walk.fbx'],
+    crouchedWalking: ['Crouched Walking.fbx'],
+    crouchToStand: ['Crouch To Stand.fbx'],
+    crouchToSprint: ['Crouched To Sprinting.fbx'],
+    knifeIdle: ['Knife Idle.fbx'],
+    stab: ['Stabbing.fbx'],
+    die: ['Dying.fbx']
   };
 
   const animations = {};
-  for (const [key, fname] of Object.entries(animList)) {
-    animations[key] = findFileUrl([
-      path.join('assets', 'animations', fname),
-      path.join('assets', fname),
-      fname
-    ]);
+  for (const [key, names] of Object.entries(animList)) {
+    animations[key] = resolveAsset(`anim:${key} (${names[0]})`, names);
   }
 
-  return {
-    map: findFileUrl([
-      path.join('assets', 'map', 'scene.gltf'),
-      path.join('assets', 'scene.gltf'),
-      'scene.gltf'
-    ]),
-    character: findFileUrl([
-      path.join('assets', 'character.fbx'),
-      path.join('assets', 'animations', 'character.fbx'),
-      'character.fbx'
-    ]),
+  // Audio search
+  const audioExts = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.webm']);
+  const audioFiles = allFiles.filter((f) => audioExts.has(path.extname(f).toLowerCase()));
+  let tauntAudio = null;
+  const preferredAudio = audioFiles.find((f) => /taunt|sound|laugh|voice|sfx/i.test(path.basename(f))) || audioFiles[0];
+  if (preferredAudio && !isGitLfsPointer(preferredAudio)) {
+    tauntAudio = filePathToUrl(preferredAudio);
+  }
+
+  const manifest = {
+    map: resolveAsset('map (scene.gltf)', ['scene.gltf', 'backrooms.glb', 'backrooms.gltf']),
+    character: resolveAsset('character (character.fbx)', ['character.fbx', 'Ch01_nonPBR.fbx']),
     animations,
     props: {
       barrel_02: {
         name: 'Metal Barrel',
-        url: findFileUrl([
-          path.join('assets', 'props', 'barrel_02', 'Barrel_02_2k.gltf'),
-          path.join('assets', 'Barrel_02_2k.gltf')
-        ]),
+        url: resolveAsset('prop:barrel_02 (Barrel_02_2k.gltf)', ['Barrel_02_2k.gltf', 'Barrel_02.glb']),
         radius: 0.36,
         height: 0.90,
         scale: 1.0
       },
       plastic_crate: {
         name: 'Plastic Crate',
-        url: findFileUrl([
-          path.join('assets', 'props', 'plastic_crate', 'plastic_crate_02_2k.gltf'),
-          path.join('assets', 'plastic_crate_02_2k.gltf')
-        ]),
+        url: resolveAsset('prop:plastic_crate (plastic_crate_02_2k.gltf)', ['plastic_crate_02_2k.gltf', 'plastic_crate_02.glb']),
         radius: 0.35,
         height: 0.34,
         scale: 1.15
       },
       wine_barrel: {
         name: 'Wine Barrel',
-        url: findFileUrl([
-          path.join('assets', 'props', 'wine_barrel', 'wine_barrel_01_2k.gltf'),
-          path.join('assets', 'wine_barrel_01_2k.gltf')
-        ]),
+        url: resolveAsset('prop:wine_barrel (wine_barrel_01_2k.gltf)', ['wine_barrel_01_2k.gltf', 'wine_barrel_01.glb']),
         radius: 0.44,
         height: 0.90,
         scale: 1.0
       },
       wine_bottles: {
         name: 'Wine Bottles',
-        url: findFileUrl([
-          path.join('assets', 'props', 'wine_bottles', 'wine_bottles_01_2k.gltf'),
-          path.join('assets', 'wine_bottles_01_2k.gltf')
-        ]),
+        url: resolveAsset('prop:wine_bottles (wine_bottles_01_2k.gltf)', ['wine_bottles_01_2k.gltf', 'wine_bottles_01.glb']),
         radius: 0.24,
         height: 0.42,
         scale: 1.35
       },
       wooden_lantern: {
         name: 'Wooden Lantern',
-        url: findFileUrl([
-          path.join('assets', 'props', 'wooden_lantern', 'wooden_lantern_01_1k.gltf'),
-          path.join('assets', 'wooden_lantern_01_1k.gltf')
-        ]),
+        url: resolveAsset('prop:wooden_lantern (wooden_lantern_01_1k.gltf)', ['wooden_lantern_01_1k.gltf', 'wooden_lantern_01.glb']),
         radius: 0.22,
         height: 0.56,
         scale: 1.15
       }
     },
-    tauntAudio: findTauntAudioUrl()
+    tauntAudio,
+    diagnostics: {
+      totalRepoFilesScanned: allFiles.length,
+      missing,
+      lfsPointers
+    }
   };
+
+  return manifest;
 }
 
 // Middleware
 app.use(compression());
 app.use(express.static(PUBLIC_DIR, { maxAge: '1d' }));
 
-// Safe fallback route if user placed .fbx/.mp3 in repo root
-app.get('/root-assets/:filename', (req, res) => {
-  const safeName = path.basename(req.params.filename);
-  const ext = path.extname(safeName).toLowerCase();
-  const allowed = ['.fbx', '.gltf', '.glb', '.bin', '.png', '.jpg', '.jpeg', '.mp3', '.wav', '.ogg', '.m4a', '.webm'];
-  if (!allowed.includes(ext)) return res.status(403).end();
-  const fullPath = path.join(__dirname, safeName);
-  if (!fs.existsSync(fullPath)) return res.status(404).end();
-  res.sendFile(fullPath);
-});
+// Pre-build manifest once at startup so dynamic static mounts are registered
+const cachedManifest = buildAssetManifest();
 
 app.get('/api/assets-manifest', (req, res) => {
   res.json(buildAssetManifest());
@@ -269,7 +305,7 @@ const PROP_SLOTS = [
 const PROP_TYPES = ['barrel_02', 'plastic_crate', 'wine_barrel', 'wine_bottles', 'wooden_lantern'];
 
 const MAX_PLAYERS = 15;
-const PROP_MAX_MS = 120 * 1000; // Strict 2 minutes max per prop
+const PROP_MAX_MS = 120 * 1000;
 const TAUNT_COOLDOWN_MS = 5000;
 const ATTACK_COOLDOWN_MS = 850;
 const HIDE_SECONDS = 30;
@@ -349,9 +385,7 @@ function startRound(room) {
   room.worldProps = generateWorldProps();
   room.winner = null;
 
-  // Assign Seeker(s) & Hiders
   if (players.length === 1) {
-    // Solo test mode: let the player test as Hider (and allow role switching in solo test)
     const p = players[0];
     p.role = room.settings.soloRole || 'hider';
     p.alive = true;
@@ -427,21 +461,17 @@ function endRound(room, winner, reason) {
   broadcastRoomList();
 }
 
-// ------------------------------------------------------------------
-// Authoritative Server Tick (250ms): Timers + Strict 2-Min Prop Limit
-// ------------------------------------------------------------------
 setInterval(() => {
   const now = Date.now();
   for (const room of rooms.values()) {
     if (room.phase === 'LOBBY') continue;
 
-    // 1. Enforce strict 2-minute prop timer for every morphed hider
     for (const p of room.players.values()) {
       if (p.role === 'hider' && p.alive && p.propType && p.propExpiresAt && now >= p.propExpiresAt) {
         const expiredType = p.propType;
         p.propType = null;
         p.propExpiresAt = null;
-        p.blockedPropType = expiredType; // Cannot re-pick the exact same prop!
+        p.blockedPropType = expiredType;
         p.lockedRot = false;
         p.anim = 'idle';
 
@@ -458,7 +488,6 @@ setInterval(() => {
       }
     }
 
-    // 2. Phase transitions
     if (room.phase === 'HIDING' && now >= room.phaseEndAt) {
       room.phase = 'SEEKING';
       room.phaseEndAt = now + SEEK_SECONDS * 1000;
@@ -489,12 +518,8 @@ setInterval(() => {
   }
 }, 250);
 
-// ------------------------------------------------------------------
-// Socket.IO Event Handlers
-// ------------------------------------------------------------------
 io.on('connection', (socket) => {
   let currentRoomCode = null;
-
   broadcastRoomList();
 
   socket.on('pingCheck', (cb) => {
@@ -556,10 +581,7 @@ io.on('connection', (socket) => {
       phase: 'LOBBY',
       phaseEndAt: null,
       winner: null,
-      settings: {
-        dynamicLighting: true,
-        soloRole: 'hider'
-      },
+      settings: { dynamicLighting: true, soloRole: 'hider' },
       worldProps: generateWorldProps(),
       players: new Map()
     };
@@ -603,16 +625,11 @@ io.on('connection', (socket) => {
     joinRoomInternal(target, name);
   });
 
-  // Host-only Dynamic Lighting Toggle & Solo Role selector
   socket.on('updateSettings', (patch) => {
     const room = rooms.get(currentRoomCode);
     if (!room || room.hostId !== socket.id) return;
-    if (typeof patch.dynamicLighting === 'boolean') {
-      room.settings.dynamicLighting = patch.dynamicLighting;
-    }
-    if (patch.soloRole === 'hider' || patch.soloRole === 'seeker') {
-      room.settings.soloRole = patch.soloRole;
-    }
+    if (typeof patch.dynamicLighting === 'boolean') room.settings.dynamicLighting = patch.dynamicLighting;
+    if (patch.soloRole === 'hider' || patch.soloRole === 'seeker') room.settings.soloRole = patch.soloRole;
     io.to(room.code).emit('settingsUpdated', room.settings);
     broadcastRoomList();
   });
@@ -624,7 +641,6 @@ io.on('connection', (socket) => {
     startRound(room);
   });
 
-  // Real-time player movement & animation sync
   socket.on('playerMove', (data) => {
     const room = rooms.get(currentRoomCode);
     if (!room) return;
@@ -640,18 +656,10 @@ io.on('connection', (socket) => {
     p.lockedRot = Boolean(data.lockedRot);
 
     socket.to(room.code).emit('remoteMove', {
-      id: p.id,
-      x: p.x,
-      y: p.y,
-      z: p.z,
-      rotY: p.rotY,
-      anim: p.anim,
-      crouched: p.crouched,
-      lockedRot: p.lockedRot
+      id: p.id, x: p.x, y: p.y, z: p.z, rotY: p.rotY, anim: p.anim, crouched: p.crouched, lockedRot: p.lockedRot
     });
   });
 
-  // Morph into a prop (with strict 2-minute limit enforcement)
   socket.on('morphProp', ({ propType }) => {
     const room = rooms.get(currentRoomCode);
     if (!room) return;
@@ -660,8 +668,6 @@ io.on('connection', (socket) => {
     if (room.phase !== 'HIDING' && room.phase !== 'SEEKING') return;
 
     if (propType === null) {
-      // Un-morph back to human
-      // Remember the last prop if timer was nearly expired so player can't reset timer by unmorphing!
       if (p.propType && p.propExpiresAt && (p.propExpiresAt - Date.now()) < 15000) {
         p.blockedPropType = p.propType;
       }
@@ -669,23 +675,16 @@ io.on('connection', (socket) => {
       p.propExpiresAt = null;
       p.lockedRot = false;
       io.to(room.code).emit('playerMorphed', {
-        id: p.id,
-        propType: null,
-        propExpiresAt: null,
-        blockedPropType: p.blockedPropType
+        id: p.id, propType: null, propExpiresAt: null, blockedPropType: p.blockedPropType
       });
       return;
     }
 
     if (!PROP_TYPES.includes(propType)) return;
-
-    // Enforce: cannot re-morph into the same prop that just hit the 2:00 limit
     if (p.blockedPropType && p.blockedPropType === propType) {
       socket.emit('toastMsg', 'You must change to a DIFFERENT prop after the 2:00 limit!');
       return;
     }
-
-    // Enforce: if already this exact prop, do NOT reset the 2-minute timer
     if (p.propType === propType) {
       socket.emit('toastMsg', 'Already this prop! Pick a DIFFERENT prop to reset your 2:00 timer.');
       return;
@@ -693,44 +692,33 @@ io.on('connection', (socket) => {
 
     p.propType = propType;
     p.propExpiresAt = Date.now() + PROP_MAX_MS;
-    p.blockedPropType = null; // Switched successfully to a different prop!
+    p.blockedPropType = null;
     p.lockedRot = false;
 
     io.to(room.code).emit('playerMorphed', {
-      id: p.id,
-      propType: p.propType,
-      propExpiresAt: p.propExpiresAt,
-      blockedPropType: null
+      id: p.id, propType: p.propType, propExpiresAt: p.propExpiresAt, blockedPropType: null
     });
   });
 
-  // Taunt Sound Trigger
   socket.on('taunt', () => {
     const room = rooms.get(currentRoomCode);
     if (!room) return;
     const p = room.players.get(socket.id);
     if (!p || !p.alive || p.role !== 'hider') return;
-
     const now = Date.now();
     if (now - p.lastTauntAt < TAUNT_COOLDOWN_MS) return;
     p.lastTauntAt = now;
 
     io.to(room.code).emit('playerTaunt', {
-      id: p.id,
-      name: p.name,
-      x: p.x,
-      y: p.y + 0.6,
-      z: p.z
+      id: p.id, name: p.name, x: p.x, y: p.y + 0.6, z: p.z
     });
   });
 
-  // Seeker Knife Attack
   socket.on('seekerAttack', ({ hitPlayerId, hitWorldProp }) => {
     const room = rooms.get(currentRoomCode);
     if (!room || room.phase !== 'SEEKING') return;
     const seeker = room.players.get(socket.id);
     if (!seeker || !seeker.alive || seeker.role !== 'seeker') return;
-
     const now = Date.now();
     if (now - seeker.lastAttackAt < ATTACK_COOLDOWN_MS) return;
     seeker.lastAttackAt = now;
@@ -740,9 +728,7 @@ io.on('connection', (socket) => {
     if (hitPlayerId) {
       const target = room.players.get(hitPlayerId);
       if (target && target.alive && target.role === 'hider') {
-        const dx = seeker.x - target.x;
-        const dz = seeker.z - target.z;
-        const dist = Math.hypot(dx, dz);
+        const dist = Math.hypot(seeker.x - target.x, seeker.z - target.z);
         if (dist <= 3.6) {
           target.hp = Math.max(0, target.hp - 50);
           io.to(room.code).emit('playerDamaged', { id: target.id, hp: target.hp, by: seeker.name });
@@ -755,19 +741,11 @@ io.on('connection', (socket) => {
             seeker.score += 50;
 
             io.to(room.code).emit('playerEliminated', { id: target.id, name: target.name, by: seeker.name });
-            io.to(room.code).emit('chatMessage', {
-              system: true,
-              text: `${seeker.name} eliminated ${target.name}!`
-            });
+            io.to(room.code).emit('chatMessage', { system: true, text: `${seeker.name} eliminated ${target.name}!` });
 
-            // Check win condition (only in multiplayer)
             if (room.players.size > 1) {
-              const aliveHiders = Array.from(room.players.values()).filter(
-                (pl) => pl.role === 'hider' && pl.alive
-              );
-              if (aliveHiders.length === 0) {
-                endRound(room, 'SEEKERS', 'All Hiders have been found!');
-              }
+              const aliveHiders = Array.from(room.players.values()).filter((pl) => pl.role === 'hider' && pl.alive);
+              if (aliveHiders.length === 0) endRound(room, 'SEEKERS', 'All Hiders have been found!');
             }
           }
           return;
@@ -775,19 +753,14 @@ io.on('connection', (socket) => {
       }
     }
 
-    // Wrong hit penalty when attacking a decoy world prop
     if (hitWorldProp) {
       seeker.hp = Math.max(0, seeker.hp - 15);
       io.to(room.code).emit('playerDamaged', { id: seeker.id, hp: seeker.hp, wrongProp: true });
       if (seeker.hp <= 0 && room.players.size > 1) {
         seeker.alive = false;
         seeker.anim = 'die';
-        const aliveSeekers = Array.from(room.players.values()).filter(
-          (pl) => pl.role === 'seeker' && pl.alive
-        );
-        if (aliveSeekers.length === 0) {
-          endRound(room, 'HIDERS', 'All Seekers ran out of HP attacking fake props!');
-        }
+        const aliveSeekers = Array.from(room.players.values()).filter((pl) => pl.role === 'seeker' && pl.alive);
+        if (aliveSeekers.length === 0) endRound(room, 'HIDERS', 'All Seekers ran out of HP attacking fake props!');
       }
     }
   });
@@ -815,13 +788,8 @@ io.on('connection', (socket) => {
     if (room.players.size === 0) {
       rooms.delete(room.code);
     } else {
-      if (room.hostId === socket.id) {
-        room.hostId = room.players.keys().next().value;
-      }
-      if (leaving) {
-        io.to(room.code).emit('chatMessage', { system: true, text: `${leaving.name} left the room.` });
-      }
-      // Check if game should end because team emptied
+      if (room.hostId === socket.id) room.hostId = room.players.keys().next().value;
+      if (leaving) io.to(room.code).emit('chatMessage', { system: true, text: `${leaving.name} left the room.` });
       if (room.phase === 'HIDING' || room.phase === 'SEEKING') {
         const aliveHiders = Array.from(room.players.values()).filter((p) => p.role === 'hider' && p.alive);
         const aliveSeekers = Array.from(room.players.values()).filter((p) => p.role === 'seeker' && p.alive);
@@ -843,6 +811,6 @@ io.on('connection', (socket) => {
 server.listen(PORT, () => {
   console.log(`==============================================`);
   console.log(` Anshu's Game - 3D Prop Hunt running on :${PORT}`);
-  console.log(` Manifest:`, JSON.stringify(buildAssetManifest(), null, 2));
+  console.log(` Manifest:`, JSON.stringify(cachedManifest, null, 2));
   console.log(`==============================================`);
 });
