@@ -1,4 +1,8 @@
 // Hide and Seek rooms, on the same server under the /hide namespace
+import fs from 'node:fs';
+let WALLS=[];try{WALLS=JSON.parse(fs.readFileSync(new URL('./public/assets/hidemap/walls.json',import.meta.url)));}catch{}
+const side=(ax,az,bx,bz,x,z)=>(bx-ax)*(z-az)-(bz-az)*(x-ax);
+export const walled=(a,b)=>Math.abs(a.y)<1.5&&WALLS.some(([x1,z1,x2,z2])=>side(a.x,a.z,b.x,b.z,x1,z1)*side(a.x,a.z,b.x,b.z,x2,z2)<0&&side(x1,z1,x2,z2,a.x,a.z)*side(x1,z1,x2,z2,b.x,b.z)<0);
 const DEF={seekers:1,max:4,duration:300,hide:30,speed:3,seekSpeed:3.3,radius:1.8,jump:true,crouch:true,convert:true,private:true};
 const RANGE={seekers:[1,6],max:[1,11],duration:[60,900],hide:[5,90],speed:[2,5],seekSpeed:[2,5.5],radius:[1,3]};
 export default function hide(io){
@@ -62,7 +66,7 @@ export default function hide(io){
   s.on('catch',()=>{
    if(!me||me.role!=='seeker'||r.phase!=='seek'||me.fresh||Date.now()<me.readyAt||limit('catch',1000))return;
    const fx=-Math.sin(me.yaw),fz=-Math.cos(me.yaw);
-   const p=list(r).find(p=>{if(p.role!=='hider'||p.fresh)return false;const dx=p.x-me.x,dz=p.z-me.z,d=Math.hypot(dx,dz);return d<=r.set.radius&&Math.abs(p.y-me.y)<1.5&&(d<.5||(dx*fx+dz*fz)/d>.5);});
+   const p=list(r).find(p=>{if(p.role!=='hider'||p.fresh)return false;const dx=p.x-me.x,dz=p.z-me.z,d=Math.hypot(dx,dz);return d<=r.set.radius&&!walled(me,p)&&Math.abs(p.y-me.y)<1.5&&(d<.5||(dx*fx+dz*fz)/d>.5);});
    if(!p)return;
    const became=r.set.convert&&count(r,'seeker')<r.set.max;
    me.catches++;r.caught++;p.caughtAt=Date.now();p.role=became?'seeker':'spectator';p.readyAt=Date.now()+3000;
