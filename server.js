@@ -1,19 +1,21 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import {Server} from 'socket.io';
+import hide from './hide-server.js';
 import {TYPES,PROPS,GENS,blocked} from './public/map.js';
-const FILES={'/':['public/index.html','text/html'],'/game.js':['public/game.js','text/javascript'],
+const FILES={'/hide':['public/hide.html','text/html'],'/hide.js':['public/hide.js','text/javascript'],'/bvh.js':['node_modules/three-mesh-bvh/build/index.module.js','text/javascript'],
+ '/':['public/index.html','text/html'],'/game.js':['public/game.js','text/javascript'],
  '/map.js':['public/map.js','text/javascript'],'/models.js':['public/models.js','text/javascript'],'/world.js':['public/world.js','text/javascript'],'/actors.js':['public/actors.js','text/javascript'],'/three.js':['node_modules/three/build/three.module.js','text/javascript']};
 const DIRS={'/assets/':'public/assets/','/addons/':'node_modules/three/examples/jsm/'};
-const MIME={js:'text/javascript',gltf:'model/gltf+json',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',mp3:'audio/mpeg'};
+const MIME={js:'text/javascript',gltf:'model/gltf+json',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',mp3:'audio/mpeg',glb:'model/gltf-binary',json:'application/json'};
 function find(url){
- const u=url.split('?')[0];if(FILES[u])return FILES[u];
+ let u=url.split('?')[0];try{u=decodeURIComponent(u);}catch{return;}if(FILES[u])return FILES[u];
  const d=Object.keys(DIRS).find(k=>u.startsWith(k));if(!d||u.includes('..'))return;
  const file=DIRS[d]+u.slice(d.length);
  if(fs.statSync(new URL(file,import.meta.url),{throwIfNoEntry:false})?.isFile())return [file,MIME[file.split('.').pop()]||'application/octet-stream'];
 }
 const web=http.createServer((q,r)=>{const f=find(q.url);if(!f){r.writeHead(404);return r.end();}
- r.writeHead(200,{'Content-Type':f[1]+';charset=utf-8'});fs.createReadStream(new URL(f[0],import.meta.url)).pipe(r);});
+ r.writeHead(200,{'Content-Type':f[1]+';charset=utf-8'});fs.createReadStream(new URL(f[0],import.meta.url)).on('error',()=>r.end()).pipe(r);});
 const io=new Server(web,{maxHttpBufferSize:2000});
 const rooms=new Map(), HIDE=15, MATCH=480;
 const view=r=>({code:r.code,phase:r.phase,host:r.host,hunters:r.hunters,weapon:r.weapon,gens:r.gens,end:Math.max(0,Math.ceil((r.until-Date.now())/1000)),winner:r.winner,
@@ -105,4 +107,5 @@ io.on('connection',s=>{
   if(!room.players.size)return rooms.delete(room.code);
   if(room.host===s.id)room.host=room.players.keys().next().value;check(room);send(room);});
 });
+hide(io);
 web.listen(process.env.PORT||3000,()=>console.log('Prop Night: http://localhost:'+(process.env.PORT||3000)));

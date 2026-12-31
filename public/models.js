@@ -33,13 +33,14 @@ const bodies={};
 function body(model){
  return bodies[model]??=file(model).then(base=>{base.scale.multiplyScalar(1.75/new T.Box3().setFromObject(base).getSize(V()).y);shadows(base);return base;});
 }
-export function character(root,hunter,weapon){
+export function character(root,hunter,weapon,opt={}){
  const gun=hunter&&weapon==='pistol',names=[...(gun?['pIdle','pWalk','pRun']:['Walking','Walking','Running']),'Jump','Crouched_Walking','Crouch_To_Stand','Crouched_To_Sprinting','Crouch_To_Stand'];
- Promise.all([body(hunter?'Walking':'Survivor'),Promise.all(names.map(file)),gun?load('pistol').catch(()=>null):null]).then(([base,src,arm])=>{
+ Promise.all([body(opt.body||(hunter?'Walking':'Survivor')),Promise.all(names.map(file)),gun?load('pistol').catch(()=>null):null]).then(([base,src,arm])=>{
   const model=clone(base),holder=new T.Group();holder.add(model);holder.rotation.y=Math.PI;
   const keep=root.children.filter(c=>c.isPoints||c.isLight);root.clear();root.add(holder,...keep);
   const mixer=new T.AnimationMixer(model),acts=src.map((s,i)=>{const c=retarget(s,base),a=mixer.clipAction(c);if(i>4){a.setLoop(T.LoopOnce);a.clampWhenFinished=true;}a.play();a.setEffectiveWeight(i?0:1);return a;});
   mixer.update(.01);
+  if(opt.tint&&opt.tint!=='#ffffff')model.traverse(m=>{if(!m.isMesh)return;const dye=x=>{const c=x.clone();c.color.multiply(new T.Color(opt.tint));return c;};m.material=Array.isArray(m.material)?m.material.map(dye):dye(m.material);});
   if(hunter){
    model.traverse(m=>{if(!m.isMesh)return;const ghost=x=>{const g=x.clone();g.color.set(0x8fc4b8);g.emissive?.set(0x12382f);return g;};m.material=Array.isArray(m.material)?m.material.map(ghost):ghost(m.material);});
    holder.scale.setScalar(1.15);
